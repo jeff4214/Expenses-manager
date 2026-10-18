@@ -1,0 +1,73 @@
+{
+  "partners": [
+    {
+      "id": "p1",
+      "name": "Partner 1",
+      "role": "partner1",
+      "avatarColor": "#3b82f6"
+    },
+    {
+      "id": "p2",
+      "name": "Partner 2",
+      "role": "partner2",
+      "avatarColor": "#ec4899"
+    }
+  ],
+  "categories": [
+    {
+      "id": "groceries",
+      "name": "سوپرمارکت و مواد غذایی",
+      "icon": "ShoppingCart",
+      "color": "#10b981",
+      "monthlyBudget": 450
+    },
+    {
+      "id": "utilities",
+      "name": "قبوض و شارژ ساختمان",
+      "icon": "Zap",
+      "color": "#f59e0b",
+      "monthlyBudget": 180
+    },
+    {
+      "id": "dining",
+      "name": "رستوران و کافه",
+      "icon": "Utensils",
+      "color": "#ef4444",
+      "monthlyBudget": 150
+    },
+    {
+      "id": "transport",
+      "name": "حمل و نقل و بنزین",
+      "icon": "Car",
+      "color": "#6366f1",
+      "monthlyBudget": 120
+    },
+    {
+      "id": "home",
+      "name": "لوازم خانه و تعمیرات",
+      "icon": "Home",
+      "color": "#8b5cf6",
+      "monthlyBudget": 100
+    },
+    {
+      "id": "entertainment",
+      "name": "تفریح و سرگرمی",
+      "icon": "Film",
+      "color": "#ec4899",
+      "monthlyBudget": 100
+    }
+  ],
+  "budget": {
+    "monthlyBudget": 1100,
+    "currency": "€",
+    "notifyThresholdPercent": 85
+  },
+  "botConfig": {
+    "botToken": "",
+    "botUsername": "",
+    "webhookUrl": "",
+    "webhookActive": false,
+    "pollingActive": false
+  },
+  "expenses": []
+}
