@@ -356,13 +356,21 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
 
-    const isRender = Boolean(
-      process.env.RENDER ||
-      process.env.RENDER_SERVICE_ID ||
-      process.env.RENDER_EXTERNAL_HOSTNAME
+    const isAiStudio = Boolean(
+      process.env.APPLET_ID ||
+      process.env.GOOGLE_RUNTIME ||
+      process.env.CNB_STACK_ID ||
+      process.env.APP_URL?.includes('run.app')
     );
-    const isProduction = process.env.NODE_ENV === 'production';
-    const isExplicitlyEnabled = process.env.ENABLE_BOT_POLLING === 'true';
+    const isRender = Boolean(
+      !isAiStudio && (
+        process.env.RENDER ||
+        process.env.RENDER_SERVICE_ID ||
+        process.env.RENDER_EXTERNAL_HOSTNAME
+      )
+    );
+    const isProduction = process.env.NODE_ENV === 'production' && !isAiStudio;
+    const isExplicitlyEnabled = process.env.ENABLE_BOT_POLLING === 'true' && !isAiStudio;
 
     // Auto-start polling on Render.com (Production) or when explicitly requested.
     // In local AI Studio Dev, keep polling disabled on boot so Render runs 24/7 without conflicts!

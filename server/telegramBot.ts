@@ -51,6 +51,7 @@ class TelegramBotManager {
   private pollingAbortController: AbortController | null = null;
   private lastUpdateId = 0;
   private eventLogs: Array<{ time: string; message: string }> = [];
+  private currentPollingSessionId = 0;
 
   constructor() {
     // Clean up idle sessions after 30 minutes
@@ -111,11 +112,9 @@ class TelegramBotManager {
    */
   public async startPolling(token: string) {
     if (!token) return;
-    if (this.isPollingRunning) {
-      this.logEvent('Polling is already active');
-      return;
-    }
-
+    // Invalidate any previously running or sleeping loop immediately
+    this.stopPolling();
+    const sessionId = ++this.currentPollingSessionId;
     this.isPollingRunning = true;
     this.pollingAbortController = new AbortController();
 
@@ -148,7 +147,7 @@ class TelegramBotManager {
 
     // Non-blocking background polling loop
     (async () => {
-      while (this.isPollingRunning) {
+      while (this.isPollingRunning && this.currentPollingSessionId === sessionId) {
         try {
           const payload: Record<string, unknown> = {
             offset: this.lastUpdateId > 0 ? this.lastUpdateId + 1 : 0,
@@ -197,6 +196,7 @@ class TelegramBotManager {
   }
 
   public stopPolling() {
+    this.currentPollingSessionId++; // Immediately invalidates any sleeping or running polling loops
     this.isPollingRunning = false;
     if (this.pollingAbortController) {
       this.pollingAbortController.abort();
