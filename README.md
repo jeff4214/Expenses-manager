@@ -151,11 +151,13 @@ docker run -d \
    | `RENDER` | `true` | Enables 24/7 Telegram Long Polling |
    | `TELEGRAM_BOT_TOKEN` | `123456:ABC-DEF...` | Your Telegram Bot Token |
    | `TELEGRAM_BOT_USERNAME` | `YourBotName` | Telegram Bot Username |
-   | `PARTNER_1_NAME` | `Partner 1` | Name for first household partner |
-   | `PARTNER_2_NAME` | `Partner 2` | Name for second household partner |
+   | `PARTNER_1_NAME` | `Reza` | Name for first household partner |
+   | `PARTNER_2_NAME` | `Mozhdeh` | Name for second household partner |
    | `DEFAULT_CURRENCY` | `€` | Currency symbol |
    | `MONTHLY_BUDGET` | `1100` | Monthly spending limit |
-6. Click **Deploy Web Service**. Render will automatically build the container and launch your bot 24/7!
+   | `UPSTASH_REDIS_REST_URL` | `https://...upstash.io` | Upstash Redis Cloud Database REST URL |
+   | `UPSTASH_REDIS_REST_TOKEN` | `your_token_here` | Upstash Redis Cloud Database REST Token |
+6. Click **Deploy Web Service**. Render will automatically build the container and launch your bot 24/7 with permanent cloud persistence!
 
 ---
 

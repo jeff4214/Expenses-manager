@@ -27,7 +27,17 @@ app.get('/api/health', (_req, res) => {
     time: new Date().toISOString(),
     botPolling: telegramBot.isPolling(),
     expensesCount: db.getData().expenses.length,
+    storage: db.getStorageStatus(),
   });
+});
+
+app.get('/api/database/status', (_req, res) => {
+  res.json(db.getStorageStatus());
+});
+
+app.post('/api/database/sync', async (_req, res) => {
+  const success = await db.syncFromCloud();
+  res.json({ success, status: db.getStorageStatus() });
 });
 
 // --- API Endpoints ---
@@ -321,6 +331,11 @@ app.post('/api/telegram/test-message', async (req, res) => {
 
 // --- Server & Vite Setup ---
 async function startServer() {
+  // 1. Initial Cloud Database synchronization from Upstash Redis (if configured)
+  await db.syncFromCloud().catch((err: any) => {
+    console.error('[Startup] Upstash Redis initial sync error:', err.message);
+  });
+
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

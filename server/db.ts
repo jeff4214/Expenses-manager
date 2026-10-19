@@ -1,3 +1,4 @@
+import { Redis } from '@upstash/redis';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -65,9 +66,84 @@ function getInitialData(): HouseholdData {
 class Database {
   private data: HouseholdData;
   private sseClients: Array<(data: string) => void> = [];
+  private redis: Redis | null = null;
+  private isCloudConnected = false;
 
   constructor() {
+    this.initRedis();
     this.data = this.load();
+  }
+
+  private initRedis() {
+    const url = process.env.UPSTASH_REDIS_REST_URL || process.env.REDIS_URL;
+    const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.REDIS_TOKEN;
+
+    if (url && token) {
+      try {
+        this.redis = new Redis({ url, token });
+        console.log('[Database] Upstash Redis configured via environment variables.');
+      } catch (err: any) {
+        console.error('[Database] Failed to initialize Upstash Redis:', err.message);
+      }
+    } else {
+      console.log('[Database] Running in local file storage mode. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for 24/7 cloud persistence.');
+    }
+  }
+
+  public async syncFromCloud(): Promise<boolean> {
+    if (!this.redis) return false;
+    try {
+      console.log('[Database] Connecting to Upstash Redis to sync household data...');
+      const rawCloudData = await this.redis.get<any>('household:data');
+      let cloudData = rawCloudData;
+      if (typeof cloudData === 'string') {
+        try {
+          cloudData = JSON.parse(cloudData);
+        } catch {}
+      }
+
+      if (cloudData && typeof cloudData === 'object' && Array.isArray(cloudData.expenses)) {
+        if (cloudData.partners && cloudData.partners.length > 0) {
+          this.data.partners = cloudData.partners;
+        }
+        if (cloudData.budget) {
+          this.data.budget = cloudData.budget;
+        }
+        if (cloudData.categories && cloudData.categories.length > 0) {
+          this.data.categories = cloudData.categories;
+        }
+        this.data.expenses = cloudData.expenses;
+        if (cloudData.botConfig?.botToken) {
+          this.data.botConfig.botToken = cloudData.botConfig.botToken;
+        }
+        if (cloudData.botConfig?.botUsername) {
+          this.data.botConfig.botUsername = cloudData.botConfig.botUsername;
+        }
+
+        this.isCloudConnected = true;
+        this.saveLocal(this.data);
+        console.log(`[Database] ☁️ Loaded ${this.data.expenses.length} expense(s) and budget from Upstash Redis!`);
+        return true;
+      } else {
+        // Initial setup: save current seed to Redis
+        await this.redis.set('household:data', this.data);
+        this.isCloudConnected = true;
+        console.log('[Database] ☁️ Initialized new household state on Upstash Redis.');
+        return true;
+      }
+    } catch (err: any) {
+      console.error('[Database] Upstash Redis sync error:', err.message);
+      return false;
+    }
+  }
+
+  public getStorageStatus() {
+    return {
+      type: this.redis ? 'upstash-redis' : 'local-json',
+      isCloudConnected: this.isCloudConnected,
+      hasRedisConfig: Boolean(this.redis),
+      expensesCount: this.data.expenses.length,
+    };
   }
 
   private load(): HouseholdData {
@@ -111,6 +187,18 @@ class Database {
   }
 
   private save(dataToSave: HouseholdData) {
+    // 1. Atomic local disk write (instant fast cache)
+    this.saveLocal(dataToSave);
+
+    // 2. Asynchronous cloud persistence to Upstash Redis
+    if (this.redis) {
+      this.redis.set('household:data', dataToSave).catch((err: any) => {
+        console.error('[Database] Upstash Redis background save failed:', err.message);
+      });
+    }
+  }
+
+  private saveLocal(dataToSave: HouseholdData) {
     try {
       const tmpFile = `${DB_FILE}.tmp.${Date.now()}`;
       fs.writeFileSync(tmpFile, JSON.stringify(dataToSave, null, 2), 'utf-8');
