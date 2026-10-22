@@ -167,29 +167,38 @@ class TelegramBotManager {
               this.logEvent(`Received ${res.result.length} update(s) from Telegram`);
             }
             for (const update of res.result) {
+              if (this.currentPollingSessionId !== sessionId || !this.isPollingRunning) break;
               if (update.update_id) {
                 this.lastUpdateId = Math.max(this.lastUpdateId, update.update_id);
               }
               await this.processIncomingUpdate(token, update);
             }
           } else if (res && !res.ok) {
-            if (res.error_code === 409 || res.description?.toLowerCase().includes('conflict')) {
+            if (res.error_code === 429) {
+              const retryAfter = (res as any).parameters?.retry_after || 5;
+              this.logEvent(`⚠️ Rate limit: Telegram requested wait of ${retryAfter}s`);
+              await new Promise((r) => setTimeout(r, (retryAfter + 1) * 1000));
+            } else if (res.error_code === 409 || res.description?.toLowerCase().includes('conflict')) {
               const backoffMs = 4000 + Math.floor(Math.random() * 3000);
               this.logEvent(`ℹ️ Standby: another instance active. Retrying in ${Math.round(backoffMs / 1000)}s...`);
               await new Promise((r) => setTimeout(r, backoffMs));
+            } else if (res.error_code >= 500 || res.description?.toLowerCase().includes('gateway')) {
+              this.logEvent(`⚠️ Telegram server error (${res.error_code || 502}: ${res.description || 'Bad Gateway'}). Retrying in 8s...`);
+              await new Promise((r) => setTimeout(r, 8000));
             } else {
               this.logEvent(`getUpdates error: ${res.description}`);
-              await new Promise((r) => setTimeout(r, 2000));
+              await new Promise((r) => setTimeout(r, 3000));
             }
           }
 
         } catch (err: any) {
-          if (!this.isPollingRunning) break;
+          if (!this.isPollingRunning || this.currentPollingSessionId !== sessionId) break;
           if (err.name === 'AbortError' || err.message?.includes('aborted')) {
             break;
           }
-          this.logEvent(`Polling fetch error: ${err.message}`);
-          await new Promise((r) => setTimeout(r, 3000));
+          const reason = err.cause?.message || err.cause?.code || err.message;
+          this.logEvent(`Polling fetch error: ${reason}`);
+          await new Promise((r) => setTimeout(r, 4000));
         }
       }
     })();
@@ -491,6 +500,81 @@ class TelegramBotManager {
   /**
    * Core Telegram Message Processor with flexible Persian button matching
    */
+  /**
+   * Finalizes and saves an expense, broadcasts to dashboard, and returns rich confirmation with 1-tap flip/delete
+   */
+  public finalizeAndSaveExpense(
+    chatId: string | number,
+    expenseData: Partial<Expense>,
+    senderName = 'کاربر'
+  ): TelegramReply {
+    const data = db.getData();
+    const p1 = data.partners[0]?.name || 'Partner 1';
+    const p2 = data.partners[1]?.name || 'Partner 2';
+
+    // Auto-detect payer from senderName or default to Partner 1
+    let payer = expenseData.paidBy;
+    if (!payer) {
+      if (senderName.toLowerCase().includes(p2.toLowerCase())) {
+        payer = p2;
+      } else {
+        payer = p1;
+      }
+    }
+
+    const fullExpense: Omit<Expense, 'id' | 'createdAt'> = {
+      amount: expenseData.amount || 0,
+      category: expenseData.category || 'other',
+      categoryName: expenseData.categoryName || 'General Household',
+      categoryNameFa: expenseData.categoryNameFa || 'سایر مخارج خانه',
+      description: expenseData.description || '',
+      date: getTodayIsoDate(),
+      time: getCurrentTimeStr(),
+      paidBy: payer,
+      createdVia: 'telegram',
+    };
+
+    const saved = db.addExpense(fullExpense);
+    this.resetState(chatId);
+
+    const currency = '€';
+    const gDate = getGregorianDateParts(saved.date);
+    const catObj = data.categories.find((c) => c.id === saved.category);
+    const icon = catObj ? catObj.icon : '🛒';
+    const catName = saved.categoryNameFa || saved.categoryName;
+    const otherPartner = payer.toLowerCase() === p1.toLowerCase() ? p2 : p1;
+
+    let msg = `✅ <b>هزینه با موفقیت در سیستم ثبت شد!</b>
+`;
+    msg += `━━━━━━━━━━━━━━━━━━━━
+`;
+    msg += `💵 <b>مبلغ:</b> ${formatCurrency(saved.amount, currency, true)}
+`;
+    msg += `🏷️ <b>دسته‌بندی:</b> ${icon} ${catName}
+`;
+    if (saved.description) {
+      msg += `📝 <b>توضیحات:</b> ${saved.description}
+`;
+    }
+    msg += `👤 <b>پرداخت‌کننده:</b> <b>${saved.paidBy}</b>
+`;
+    msg += `📅 <b>تاریخ:</b> ${gDate.formatted} (ساعت ${toPersianDigits(saved.time || '')})
+`;
+    msg += `━━━━━━━━━━━━━━━━━━━━
+`;
+    msg += `🔄 در پایگاه داده ذخیره و در گزارش ماهانه لحاظ شد.`;
+
+    return {
+      text: msg,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: `🔄 تغییر پرداخت‌کننده به ${otherPartner}`, callback_data: `flip_payer:${saved.id}:${otherPartner}` }],
+          [{ text: '🗑️ حذف این هزینه', callback_data: `delete_exp:${saved.id}` }],
+        ],
+      },
+    };
+  }
+
   public handleMessage(
     chatId: string | number,
     text: string,
@@ -739,19 +823,28 @@ class TelegramBotManager {
       };
     }
 
-    // 11. Handle Conversation Steps: Awaiting Description
+    // 11. Handle Conversation Steps: Awaiting Description -> Finalize and Save Immediately!
     if (state.step === 'awaiting_description') {
       const desc = rawTrimmed === 'بدون توضیح' ? '' : rawTrimmed;
       state.tempExpense.description = desc;
-      state.step = 'awaiting_spender';
-
-      return {
-        text: `📝 توضیحات: <b>${desc || 'بدون توضیح'}</b>\n\n👤 این هزینه توسط چه کسی پرداخت شده است؟`,
-        reply_markup: this.getSpenderInlineKeyboard(),
-      };
+      return this.finalizeAndSaveExpense(chatId, state.tempExpense, senderName);
     }
 
-    // 12. Fast One-Liner Input (e.g., "45.50 سوپرمارکت شیر")
+    // 11.5 Handle Conversation Steps: Awaiting Spender (if reached)
+    if (state.step === 'awaiting_spender') {
+      const data = db.getData();
+      const p1 = data.partners[0]?.name || 'Partner 1';
+      const p2 = data.partners[1]?.name || 'Partner 2';
+      let payer = senderName || p1;
+      if (normalized.includes(p2.toLowerCase()) || normalized.includes('همسرم')) {
+        payer = p2;
+      } else if (normalized.includes(p1.toLowerCase()) || normalized.includes('من')) {
+        payer = p1;
+      }
+      state.tempExpense.paidBy = payer;
+      return this.finalizeAndSaveExpense(chatId, state.tempExpense, payer);
+    }
+
     if (state.step === 'idle') {
       const fastParsed = this.tryQuickParse(rawTrimmed, senderName);
       if (fastParsed && fastParsed.amount && fastParsed.amount > 0) {
@@ -987,7 +1080,17 @@ class TelegramBotManager {
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
-      return await res.json();
+
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return {
+          ok: false,
+          error_code: res.status,
+          description: res.status === 502 ? 'Bad Gateway' : (text.substring(0, 100) || `HTTP ${res.status}`),
+        };
+      }
     } finally {
       clearTimeout(timeoutId);
       if (externalSignal) {
