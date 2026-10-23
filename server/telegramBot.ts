@@ -151,7 +151,7 @@ class TelegramBotManager {
         try {
           const payload: Record<string, unknown> = {
             offset: this.lastUpdateId > 0 ? this.lastUpdateId + 1 : 0,
-            timeout: 12, // 12-second long poll
+            timeout: 8, // 8-second long poll avoids NAT idle disconnection
             allowed_updates: ['message', 'callback_query'],
           };
 
@@ -159,7 +159,7 @@ class TelegramBotManager {
             token,
             'getUpdates',
             payload,
-            25000,
+            18000,
             this.pollingAbortController?.signal
           );
           if (res && res.ok && Array.isArray(res.result)) {
@@ -196,9 +196,11 @@ class TelegramBotManager {
           if (err.name === 'AbortError' || err.message?.includes('aborted')) {
             break;
           }
-          const reason = err.cause?.message || err.cause?.code || err.message;
+          const reason = err.cause?.message || err.cause?.code || err.message || '';
+          const isNetworkDrop = reason.includes('ECONNRESET') || reason.includes('ETIMEDOUT') || reason.includes('ECONNREFUSED');
           this.logEvent(`Polling fetch error: ${reason}`);
-          await new Promise((r) => setTimeout(r, 4000));
+          // Reconnect quickly (1.5s) on network resets instead of hanging
+          await new Promise((r) => setTimeout(r, isNetworkDrop ? 1500 : 4000));
         }
       }
     })();
@@ -1076,7 +1078,10 @@ class TelegramBotManager {
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Connection': 'close',
+        },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
