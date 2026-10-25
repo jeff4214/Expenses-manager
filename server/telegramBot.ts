@@ -52,8 +52,17 @@ class TelegramBotManager {
   private lastUpdateId = 0;
   private eventLogs: Array<{ time: string; message: string }> = [];
   private currentPollingSessionId = 0;
+  private lastPollActivity = Date.now();
+  private activeToken = '';
 
   constructor() {
+    // Self-healing watchdog: auto-recovers if any socket ever hangs for >45 seconds
+    setInterval(() => {
+      if (this.isPollingRunning && this.activeToken && Date.now() - this.lastPollActivity > 45000) {
+        this.logEvent('⚠️ Watchdog: polling cycle inactive for >45s. Auto-recovering connection...');
+        this.startPolling(this.activeToken);
+      }
+    }, 20000);
     // Clean up idle sessions after 30 minutes
     setInterval(() => {
       const now = Date.now();
@@ -116,6 +125,8 @@ class TelegramBotManager {
     this.stopPolling();
     const sessionId = ++this.currentPollingSessionId;
     this.isPollingRunning = true;
+    this.activeToken = token;
+    this.lastPollActivity = Date.now();
     this.pollingAbortController = new AbortController();
 
     // 1. Remove any previous webhook so Telegram releases updates to getUpdates queue
@@ -148,6 +159,7 @@ class TelegramBotManager {
     // Non-blocking background polling loop
     (async () => {
       while (this.isPollingRunning && this.currentPollingSessionId === sessionId) {
+        this.lastPollActivity = Date.now();
         try {
           const payload: Record<string, unknown> = {
             offset: this.lastUpdateId > 0 ? this.lastUpdateId + 1 : 0,
@@ -1058,46 +1070,56 @@ class TelegramBotManager {
     token: string,
     method: string,
     payload: Record<string, unknown> = {},
-    timeoutMs = 30000,
+    timeoutMs = 18000,
     externalSignal?: AbortSignal
   ) {
     if (!token) throw new Error('Telegram Bot Token is not configured');
     const url = `https://api.telegram.org/bot${token}/${method}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const onExternalAbort = () => controller.abort();
     if (externalSignal) {
       if (externalSignal.aborted) {
-        clearTimeout(timeoutId);
         throw new Error('Aborted');
       }
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
 
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Connection': 'close',
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+    let timeoutId: NodeJS.Timeout | null = null;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Telegram API request timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
 
-      const text = await res.text();
-      try {
-        return JSON.parse(text);
-      } catch {
-        return {
-          ok: false,
-          error_code: res.status,
-          description: res.status === 502 ? 'Bad Gateway' : (text.substring(0, 100) || `HTTP ${res.status}`),
-        };
-      }
+    try {
+      const fetchPromise = (async () => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connection': 'close',
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          return {
+            ok: false,
+            error_code: res.status,
+            description: res.status === 502 ? 'Bad Gateway' : (text.substring(0, 100) || `HTTP ${res.status}`),
+          };
+        }
+      })();
+
+      return await Promise.race([fetchPromise, timeoutPromise]);
     } finally {
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onExternalAbort);
       }
