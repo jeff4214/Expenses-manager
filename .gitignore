@@ -40,3 +40,8 @@ yarn-error.log*
 # AI Studio and local packaging artifacts
 .aistudio/
 *.zip
+
+# Cloudflare local dev
+.dev.vars
+.wrangler/
+.wrangler-dryrun/

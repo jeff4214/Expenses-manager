@@ -4,14 +4,18 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "vite",
+    "dev:worker": "vite build && wrangler dev",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "deploy": "vite build && wrangler deploy",
+    "test": "node --test test/core/core.test.ts",
+    "db:migrate:local": "wrangler d1 migrations apply family-expenses --local",
+    "db:migrate:remote": "wrangler d1 migrations apply family-expenses --remote",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "hono": "^4.7.0",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/express": "^4.17.21",
@@ -31,7 +35,9 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250101.0",
     "autoprefixer": "^10.4.21",
-    "tailwindcss": "^4.3.3"
+    "tailwindcss": "^4.3.3",
+    "wrangler": "^4.0.0"
   }
 }
