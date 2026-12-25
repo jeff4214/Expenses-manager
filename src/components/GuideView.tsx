@@ -16,14 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 
-interface GuideViewProps {
-  onOpenConnectModal: () => void;
-  onOpenSimulator: () => void;
-}
-
-export const GuideView: React.FC<GuideViewProps> = ({
-  onOpenConnectModal,
-}) => {
+export const GuideView: React.FC = () => {
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const sharedAppUrl = 'https://ais-pre-7ntrede7bghzmvsqyvsnee-534483857597.europe-west1.run.app';

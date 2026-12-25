@@ -26,8 +26,6 @@ interface DashboardViewProps {
   budget: BudgetConfig;
   onOpenAddModal: () => void;
   onDeleteExpense: (id: string) => Promise<void>;
-  onOpenTelegramSimulator: () => void;
-  onOpenTelegramConnect: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -37,8 +35,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   budget,
   onOpenAddModal,
   onDeleteExpense,
-  onOpenTelegramSimulator,
-  onOpenTelegramConnect,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -201,13 +197,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <Plus className="w-4 h-4" />
             Add Expense (Web)
-          </button>
-          <button
-            onClick={onOpenTelegramConnect}
-            className="flex-1 md:flex-initial px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs rounded-xl transition flex items-center justify-center gap-2"
-          >
-            <Bot className="w-4 h-4 text-blue-400" />
-            Telegram Status
           </button>
         </div>
       </div>

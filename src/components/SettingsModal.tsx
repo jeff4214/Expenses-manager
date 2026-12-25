@@ -34,37 +34,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [currency, setCurrency] = useState<'€' | 'EUR'>(budget.currency || '€');
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [backupMsg, setBackupMsg] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const currentBudgetNum = parseAmount(budgetStr);
-
-  const handleRestoreJSON = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await fetch('/api/data/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed),
-      });
-
-      if (!res.ok) {
-        throw new Error('Failed to import backup');
-      }
-
-      setBackupMsg('اطلاعات با موفقیت بازیابی شد! صفحه در حال بروزرسانی...');
-      setTimeout(() => {
-        window.location.reload();
-      }, 1500);
-    } catch (err: any) {
-      alert('خطا در بازیابی فایل بک‌آپ: ' + err.message);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,42 +195,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Data Export & Backup */}
+          {/* Data Export */}
           <div className="border-t border-slate-700/80 pt-4 space-y-4">
-            <div>
-              <h4 className="text-sm font-bold text-slate-200 mb-1 flex items-center gap-2">
-                <Download className="w-4 h-4 text-emerald-400" />
-                پشتیبان‌گیری کامل دیتابیس (JSON Backup)
-              </h4>
-              <p className="text-xs text-slate-400 mb-3">
-                می‌توانید یک نسخه کامل از کلیه تنظیمات، هزینه‌ها و وضعیت ربات دانلود کنید و هر زمان نیاز شد بازیابی کنید.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href="/api/data/export"
-                  download="family-expenses-backup.json"
-                  className="py-2 px-3 bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 text-xs font-semibold rounded-xl border border-emerald-500/30 transition flex items-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  دانلود فایل پشتیبان کامل (JSON)
-                </a>
-
-                <label className="py-2 px-3 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-semibold rounded-xl border border-slate-600 cursor-pointer transition flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5" />
-                  بازیابی از فایل پشتیبان
-                  <input
-                    type="file"
-                    accept=".json"
-                    onChange={handleRestoreJSON}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-              {backupMsg && (
-                <p className="text-xs text-emerald-400 mt-2 font-medium">{backupMsg}</p>
-              )}
-            </div>
-
             <div>
               <h4 className="text-sm font-bold text-slate-200 mb-1 flex items-center gap-2">
                 <Download className="w-4 h-4 text-blue-400" />
@@ -273,22 +212,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
-            <div className="bg-slate-900/60 p-3.5 rounded-xl border border-blue-500/20">
-              <h4 className="text-sm font-bold text-blue-300 mb-1 flex items-center gap-2">
-                📦 سورس کد کامل جهت آپلود در گیت‌هاب
-              </h4>
-              <p className="text-xs text-slate-400 mb-2.5">
-                فایل زیپ کامل و آماده (شامل Dockerfile، README و کلیه سورس‌ها) برای ساخت مخزن در GitHub و دیپلوی ۲۴ ساعته روی Render.com.
-              </p>
-              <a
-                href="/api/download-zip"
-                download="family-expenses-telegram-bot.zip"
-                className="inline-flex items-center gap-2 py-2 px-3.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl transition shadow shadow-blue-900/40"
-              >
-                <Download className="w-3.5 h-3.5" />
-                دانلود فایل زیپ پروژه (family-expenses-telegram-bot.zip)
-              </a>
-            </div>
           </div>
 
           {/* Actions */}

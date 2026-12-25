@@ -2,20 +2,14 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Navbar } from './components/Navbar.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { MonthlyReportView } from './components/MonthlyReportView.tsx';
-import { TelegramSimulator } from './components/TelegramSimulator.tsx';
 import { GuideView } from './components/GuideView.tsx';
 import { AddExpenseModal } from './components/AddExpenseModal.tsx';
-import { TelegramConnectModal } from './components/TelegramConnectModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
-import { DEFAULT_CATEGORIES, formatCurrency } from './utils/persianDate.ts';
-import type {
-  HouseholdData,
-  Expense,
-  Partner,
-  BudgetConfig,
-  TelegramConfig,
-  MonthlyReport,
-} from './types.ts';
+import { DEFAULT_CATEGORIES } from './utils/persianDate.ts';
+import type { HouseholdData, Partner, BudgetConfig, MonthlyReport } from './types.ts';
+
+// The Worker has no live-event stream, so the dashboard refreshes on a timer.
+const POLL_INTERVAL_MS = 15000;
 
 export default function App() {
   const [data, setData] = useState<HouseholdData>({
@@ -34,140 +28,38 @@ export default function App() {
       botToken: '',
       botUsername: '',
       webhookUrl: '',
-      webhookActive: false,
+      webhookActive: true,
       pollingActive: false,
     },
   });
 
   const [monthlyReport, setMonthlyReport] = useState<MonthlyReport | null>(null);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'report' | 'simulator' | 'guide'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'report' | 'guide'>('dashboard');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isConnectedLive, setIsConnectedLive] = useState(false);
-  const [notification, setNotification] = useState<{ message: string; sub?: string } | null>(null);
 
-  // Fetch initial data
+  // Loads the household data and the current month's report.
   const fetchData = useCallback(async () => {
     try {
-      const [resData, resReport] = await Promise.all([
-        fetch('/api/data'),
-        fetch('/api/reports/monthly'),
-      ]);
-
-      if (resData.ok) {
-        const fullData: HouseholdData = await resData.json();
-        setData(fullData);
+      const [resData, resReport] = await Promise.all([fetch('/api/data'), fetch('/api/reports/monthly')]);
+      if (!resData.ok || !resReport.ok) {
+        throw new Error(`HTTP ${resData.status} / ${resReport.status}`);
       }
-      if (resReport.ok) {
-        const report: MonthlyReport = await resReport.json();
-        setMonthlyReport(report);
-      }
+      setData(await resData.json());
+      setMonthlyReport(await resReport.json());
+      setIsConnectedLive(true);
     } catch (e) {
-      console.error('Failed to fetch initial data:', e);
+      setIsConnectedLive(false);
+      console.error('Failed to refresh data:', e);
     }
   }, []);
 
   useEffect(() => {
     fetchData();
+    const timer = setInterval(fetchData, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
   }, [fetchData]);
-
-  // Connect to SSE for real-time live synchronization
-  useEffect(() => {
-    let eventSource: EventSource | null = null;
-    let reconnectTimeout: NodeJS.Timeout | null = null;
-
-    const connectSSE = () => {
-      eventSource = new EventSource('/api/events');
-
-      eventSource.onopen = () => {
-        setIsConnectedLive(true);
-      };
-
-      eventSource.addEventListener('expense_added', (e: MessageEvent) => {
-        try {
-          const newExp: Expense = JSON.parse(e.data);
-          setData((prev) => ({
-            ...prev,
-            expenses: [newExp, ...prev.expenses.filter((x) => x.id !== newExp.id)],
-          }));
-
-          fetch('/api/reports/monthly')
-            .then((r) => r.json())
-            .then(setMonthlyReport)
-            .catch(() => {});
-
-          setNotification({
-            message: `New expense logged: ${formatCurrency(newExp.amount, '€')}`,
-            sub: `${newExp.categoryName} by ${newExp.paidBy} (${newExp.createdVia === 'telegram' ? 'Telegram Bot' : 'Web'})`,
-          });
-          setTimeout(() => setNotification(null), 4000);
-        } catch {
-          // ignore
-        }
-      });
-
-      eventSource.addEventListener('expense_deleted', (e: MessageEvent) => {
-        try {
-          const { id } = JSON.parse(e.data);
-          setData((prev) => ({
-            ...prev,
-            expenses: prev.expenses.filter((x) => x.id !== id),
-          }));
-          fetch('/api/reports/monthly')
-            .then((r) => r.json())
-            .then(setMonthlyReport)
-            .catch(() => {});
-        } catch {
-          // ignore
-        }
-      });
-
-      eventSource.addEventListener('budget_updated', (e: MessageEvent) => {
-        try {
-          const newBudget: BudgetConfig = JSON.parse(e.data);
-          setData((prev) => ({ ...prev, budget: newBudget }));
-          fetch('/api/reports/monthly')
-            .then((r) => r.json())
-            .then(setMonthlyReport)
-            .catch(() => {});
-        } catch {
-          // ignore
-        }
-      });
-
-      eventSource.addEventListener('partners_updated', (e: MessageEvent) => {
-        try {
-          const newPartners: Partner[] = JSON.parse(e.data);
-          setData((prev) => ({ ...prev, partners: newPartners }));
-        } catch {
-          // ignore
-        }
-      });
-
-      eventSource.addEventListener('bot_config_updated', (e: MessageEvent) => {
-        try {
-          const newBotConfig: TelegramConfig = JSON.parse(e.data);
-          setData((prev) => ({ ...prev, botConfig: newBotConfig }));
-        } catch {
-          // ignore
-        }
-      });
-
-      eventSource.onerror = () => {
-        setIsConnectedLive(false);
-        eventSource?.close();
-        reconnectTimeout = setTimeout(connectSSE, 4000);
-      };
-    };
-
-    connectSSE();
-
-    return () => {
-      eventSource?.close();
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    };
-  }, []);
 
   // Actions
   const handleAddExpense = async (newExpenseData: {
@@ -182,45 +74,23 @@ export default function App() {
     const res = await fetch('/api/expenses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...newExpenseData,
-        createdVia: 'web',
-      }),
+      body: JSON.stringify(newExpenseData),
     });
 
     if (!res.ok) {
-      const err = await res.json();
+      const err = (await res.json()) as { error?: string };
       throw new Error(err.error || 'Failed to record expense');
     }
-
-    const created: Expense = await res.json();
-    setData((prev) => ({
-      ...prev,
-      expenses: [created, ...prev.expenses.filter((e) => e.id !== created.id)],
-    }));
-
-    const repRes = await fetch('/api/reports/monthly');
-    if (repRes.ok) {
-      setMonthlyReport(await repRes.json());
-    }
+    await fetchData();
   };
 
   const handleDeleteExpense = async (id: string) => {
     const res = await fetch(`/api/expenses/${id}`, { method: 'DELETE' });
     if (!res.ok) {
-      const err = await res.json();
+      const err = (await res.json()) as { error?: string };
       throw new Error(err.error || 'Failed to delete expense');
     }
-
-    setData((prev) => ({
-      ...prev,
-      expenses: prev.expenses.filter((e) => e.id !== id),
-    }));
-
-    const repRes = await fetch('/api/reports/monthly');
-    if (repRes.ok) {
-      setMonthlyReport(await repRes.json());
-    }
+    await fetchData();
   };
 
   const handleUpdatePartners = async (partners: Partner[]) => {
@@ -229,10 +99,11 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ partners }),
     });
-    if (res.ok) {
-      const updated = await res.json();
-      setData((prev) => ({ ...prev, partners: updated }));
+    if (!res.ok) {
+      const err = (await res.json()) as { error?: string };
+      throw new Error(err.error || 'Failed to save partners');
     }
+    await fetchData();
   };
 
   const handleUpdateBudget = async (budget: Partial<BudgetConfig>) => {
@@ -241,52 +112,21 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(budget),
     });
-    if (res.ok) {
-      const updated = await res.json();
-      setData((prev) => ({ ...prev, budget: updated }));
-      const repRes = await fetch('/api/reports/monthly');
-      if (repRes.ok) {
-        setMonthlyReport(await repRes.json());
-      }
-    }
-  };
-
-  const handleUpdateTelegramConfig = async (token: string, setupWebhook: boolean) => {
-    const res = await fetch('/api/telegram/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ botToken: token, setupWebhook }),
-    });
-
-    const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Failed to connect to Telegram');
+      const err = (await res.json()) as { error?: string };
+      throw new Error(err.error || 'Failed to save budget');
     }
-
-    fetchData();
-    return data;
+    await fetchData();
   };
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 font-['Inter',system-ui,sans-serif]">
-      {/* Toast Notification */}
-      {notification && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-2xl border border-emerald-400/40 flex flex-col items-center animate-in fade-in slide-in-from-top duration-300">
-          <span className="font-bold text-sm">{notification.message}</span>
-          {notification.sub && (
-            <span className="text-xs text-emerald-100 mt-0.5">{notification.sub}</span>
-          )}
-        </div>
-      )}
-
       {/* Main Navbar */}
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         onOpenAddModal={() => setIsAddModalOpen(true)}
-        onOpenConnectModal={() => setIsConnectModalOpen(true)}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-        botConfig={data.botConfig}
         isConnectedLive={isConnectedLive}
       />
 
@@ -300,8 +140,6 @@ export default function App() {
             budget={data.budget}
             onOpenAddModal={() => setIsAddModalOpen(true)}
             onDeleteExpense={handleDeleteExpense}
-            onOpenTelegramSimulator={() => setActiveTab('simulator')}
-            onOpenTelegramConnect={() => setIsConnectModalOpen(true)}
           />
         )}
 
@@ -314,20 +152,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'simulator' && (
-          <TelegramSimulator
-            partners={data.partners}
-            onExpenseAddedOrChanged={fetchData}
-            onOpenConnectModal={() => setIsConnectModalOpen(true)}
-          />
-        )}
-
-        {activeTab === 'guide' && (
-          <GuideView
-            onOpenConnectModal={() => setIsConnectModalOpen(true)}
-            onOpenSimulator={() => setActiveTab('simulator')}
-          />
-        )}
+        {activeTab === 'guide' && <GuideView />}
       </main>
 
       {/* Modals */}
@@ -338,13 +163,6 @@ export default function App() {
         partners={data.partners}
         currency={data.budget.currency}
         onAddExpense={handleAddExpense}
-      />
-
-      <TelegramConnectModal
-        isOpen={isConnectModalOpen}
-        onClose={() => setIsConnectModalOpen(false)}
-        botConfig={data.botConfig}
-        onUpdateConfig={handleUpdateTelegramConfig}
       />
 
       <SettingsModal

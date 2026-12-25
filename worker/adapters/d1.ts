@@ -108,6 +108,75 @@ export async function markUpdateSeen(db: D1Database, updateId: number, nowMs: nu
   return (res.meta.changes ?? 0) > 0;
 }
 
+/** All live expenses, newest first. Used by the web dashboard. */
+export async function listLiveExpenses(db: D1Database): Promise<Expense[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, amount_cents, category_id, description, date, time, paid_by, created_at, deleted_at
+         FROM expenses
+        WHERE deleted_at IS NULL
+        ORDER BY date DESC, time DESC, created_at DESC`,
+    )
+    .all<ExpenseRow>();
+  return results.map(toExpense);
+}
+
+export interface PartnerRow {
+  id: string;
+  name: string;
+  role: 'partner1' | 'partner2';
+  avatarColor: string;
+}
+
+/** Partners with the fields the web dashboard shows. */
+export async function loadPartnerRows(db: D1Database): Promise<PartnerRow[]> {
+  const { results } = await db
+    .prepare('SELECT id, name, role, avatar_color FROM partners ORDER BY role')
+    .all<{ id: string; name: string; role: 'partner1' | 'partner2'; avatar_color: string }>();
+  return results.map((r) => ({ id: r.id, name: r.name, role: r.role, avatarColor: r.avatar_color }));
+}
+
+export async function updatePartnerName(db: D1Database, id: string, name: string, nowMs: number): Promise<boolean> {
+  const res = await db
+    .prepare('UPDATE partners SET name = ?, updated_at = ? WHERE id = ?')
+    .bind(name, nowMs, id)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export interface BudgetRow {
+  monthlyBudgetCents: number;
+  notifyThresholdPercent: number;
+}
+
+export async function loadBudgetRow(db: D1Database): Promise<BudgetRow> {
+  const row = await db
+    .prepare('SELECT monthly_budget_cents, notify_threshold_percent FROM budget WHERE id = 1')
+    .first<{ monthly_budget_cents: number; notify_threshold_percent: number }>();
+  return {
+    monthlyBudgetCents: row?.monthly_budget_cents ?? 0,
+    notifyThresholdPercent: row?.notify_threshold_percent ?? 85,
+  };
+}
+
+/** Updates only the fields that are passed. */
+export async function updateBudget(
+  db: D1Database,
+  patch: { monthlyBudgetCents?: number; notifyThresholdPercent?: number },
+  nowMs: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE budget
+          SET monthly_budget_cents = COALESCE(?, monthly_budget_cents),
+              notify_threshold_percent = COALESCE(?, notify_threshold_percent),
+              updated_at = ?
+        WHERE id = 1`,
+    )
+    .bind(patch.monthlyBudgetCents ?? null, patch.notifyThresholdPercent ?? null, nowMs)
+    .run();
+}
+
 /** Changes who paid for a live expense. Returns false if no live row matched. */
 export async function updateExpensePayer(db: D1Database, id: string, paidBy: string, nowMs: number): Promise<boolean> {
   const res = await db
