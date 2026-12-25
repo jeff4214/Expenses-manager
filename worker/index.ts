@@ -40,6 +40,12 @@ app.post('/telegram/webhook', async (c) => {
   return c.text('ok');
 });
 
+// TEMPORARY debug endpoint: reports only whether the secret is set and its length. Remove after debugging.
+app.get('/telegram/debug', (c) => {
+  const s = c.env.TELEGRAM_WEBHOOK_SECRET;
+  return c.json({ secretSet: typeof s === 'string' && s.length > 0, length: typeof s === 'string' ? s.length : null });
+});
+
 // ---- Web API (behind Cloudflare Access; see docs/ARCHITECTURE.md §6) ----
 
 app.get('/api/health', (c) => c.json({ ok: true }));
