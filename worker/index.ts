@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from './env.ts';
 import type { TelegramUpdate } from './telegram.ts';
-import { handleMessage, buildReport, formatReport } from './bot.ts';
+import { handleMessage, handleCallback, buildReport, formatReport } from './bot.ts';
 import { loadCategories, loadPartners, listExpensesForMonth, insertExpense, softDeleteExpense, markUpdateSeen } from './adapters/d1.ts';
 import { eurosToCents, centsToEuros } from './core/money.ts';
 import { localParts, isIsoDate, isHhMm, yearMonthOf } from './core/dates.ts';
@@ -31,19 +31,15 @@ app.post('/telegram/webhook', async (c) => {
   // Telegram retries on any non-2xx, so always answer 200 once the request is authentic.
   try {
     if (!(await markUpdateSeen(c.env.DB, update.update_id, nowMs))) return c.text('ok');
-    if (typeof text === 'string' && chatId !== undefined) {
+    if (update.callback_query) {
+      await handleCallback(c.env, update.callback_query, nowMs);
+    } else if (typeof text === 'string' && chatId !== undefined) {
       await handleMessage(c.env, String(chatId), text, nowMs);
     }
   } catch (err) {
     console.error('[webhook] failed to handle update', update.update_id, err instanceof Error ? err.message : err);
   }
   return c.text('ok');
-});
-
-// TEMPORARY debug endpoint: reports only whether the secret is set and its length. Remove after debugging.
-app.get('/telegram/debug', (c) => {
-  const s = c.env.TELEGRAM_WEBHOOK_SECRET;
-  return c.json({ secretSet: typeof s === 'string' && s.length > 0, length: typeof s === 'string' ? s.length : null });
 });
 
 // ---- Web API (behind Cloudflare Access; see docs/ARCHITECTURE.md §6) ----

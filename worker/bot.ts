@@ -1,12 +1,26 @@
 // Bot replies in Persian, HTML formatted, with the same wording as the old bot.
-// The add-expense button wizard (conversation_state) is ported in a later step.
+// Add-expense wizard: amount, category, description, payer, then save. State lives in conversation_state.
 
-import { loadCategories, loadPartners, partnerByChatId, insertExpense, listExpensesForMonth, budgetCents } from './adapters/d1.ts';
+import {
+  loadCategories,
+  loadPartners,
+  partnerByChatId,
+  insertExpense,
+  listExpensesForMonth,
+  budgetCents,
+  updateExpensePayer,
+  softDeleteExpense,
+  getConversation,
+  setConversation,
+  clearConversation,
+  type Conversation,
+  type WizardDraft,
+} from './adapters/d1.ts';
 import { buildMonthlyReport } from './core/report.ts';
-import { parseQuickEntry, normalizeText } from './core/parse.ts';
+import { parseQuickEntry, parseAmount, normalizeText } from './core/parse.ts';
 import { eurosToCents } from './core/money.ts';
 import { localParts } from './core/dates.ts';
-import { sendMessage } from './telegram.ts';
+import { sendMessage, answerCallbackQuery, type TelegramCallbackQuery } from './telegram.ts';
 import type { Env } from './env.ts';
 import type { Category, Expense, MonthlyReport, Partner } from './core/types.ts';
 
@@ -42,53 +56,211 @@ const ACTION_LABELS: [string, Action][] = [
 ];
 const ACTIONS = new Map<string, Action>(ACTION_LABELS.map(([label, action]) => [normalizeText(label), action]));
 
-export async function handleMessage(env: Env, chatId: string, text: string, nowMs: number): Promise<void> {
-  const reply = await replyFor(env, chatId, text.trim(), nowMs);
-  await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, reply, MAIN_KEYBOARD);
+const AMOUNT_PRESETS = [10, 20, 50, 100];
+
+interface Reply {
+  text: string;
+  markup?: unknown;
 }
 
-async function replyFor(env: Env, chatId: string, text: string, nowMs: number): Promise<string> {
+interface Button {
+  text: string;
+  data: string;
+}
+
+export async function handleMessage(env: Env, chatId: string, text: string, nowMs: number): Promise<void> {
+  const reply = await replyFor(env, chatId, text.trim(), nowMs);
+  await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, reply.text, reply.markup ?? MAIN_KEYBOARD);
+}
+
+/** Handles a tap on an inline button. Only registered household chats are served. */
+export async function handleCallback(env: Env, query: TelegramCallbackQuery, nowMs: number): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const chatId = query.message ? String(query.message.chat.id) : null;
+  const partner = chatId ? await partnerByChatId(env.DB, chatId) : null;
+  // Always answer, or Telegram keeps the button spinning.
+  await answerCallbackQuery(token, query.id);
+  if (!chatId || !partner) return;
+
+  const reply = await callbackReply(env, chatId, partner, query.data ?? '', nowMs);
+  if (reply) await sendMessage(token, chatId, reply.text, reply.markup ?? MAIN_KEYBOARD);
+}
+
+async function replyFor(env: Env, chatId: string, text: string, nowMs: number): Promise<Reply> {
   const partner = await partnerByChatId(env.DB, chatId);
   if (!partner) {
     // Unknown chats get one refusal and nothing is written.
-    return 'این چت برای ربات مخارج خانواده ثبت نشده است.';
+    return { text: 'این چت برای ربات مخارج خانواده ثبت نشده است.' };
   }
 
+  // A menu button always cancels a wizard in progress, then runs its action.
   const action = ACTIONS.get(normalizeText(text));
-  const { yearMonth, date, time } = localParts(nowMs, env.APP_TIMEZONE);
+  if (action) {
+    await clearConversation(env.DB, chatId);
+    return runAction(env, chatId, action, nowMs);
+  }
 
+  const conv = await getConversation(env.DB, chatId);
+  if (conv) return wizardText(env, chatId, conv, text, nowMs);
+
+  return quickEntry(env, chatId, partner, text, nowMs);
+}
+
+async function runAction(env: Env, chatId: string, action: Action, nowMs: number): Promise<Reply> {
+  const { yearMonth } = localParts(nowMs, env.APP_TIMEZONE);
   switch (action) {
-    case 'help':
-      return helpText(partner);
+    case 'help': {
+      const partner = await partnerByChatId(env.DB, chatId);
+      return { text: helpText(partner?.name ?? '') };
+    }
     case 'report':
     case 'split':
-      return formatReport(await buildReport(env, yearMonth));
+      return { text: formatReport(await buildReport(env, yearMonth)) };
     case 'budget':
-      return formatBudget(await buildReport(env, yearMonth));
+      return { text: formatBudget(await buildReport(env, yearMonth)) };
     case 'history': {
       const [report, categories, partners] = await Promise.all([
         buildReport(env, yearMonth),
         loadCategories(env.DB),
         loadPartners(env.DB),
       ]);
-      return formatHistory(report.recent, categories, partners);
+      return { text: formatHistory(report.recent, categories, partners) };
     }
     case 'dashboard':
-      return `📱 <b>داشبورد آنلاین:</b>\n${APP_URL}`;
+      return { text: `📱 <b>داشبورد آنلاین:</b>\n${APP_URL}` };
     case 'new':
-      return 'برای ثبت سریع، مبلغ و توضیح را در یک پیام بفرستید:\n<code>۴۵٫۵۰ سوپرمارکت شیر و نان</code>';
+      await setConversation(env.DB, chatId, 'awaiting_amount', {}, nowMs);
+      return { text: AMOUNT_PROMPT, markup: inline(amountRows()) };
+  }
+}
+
+// ---- Wizard steps ----
+
+const AMOUNT_PROMPT =
+  `➕ <b>ثبت هزینه جدید (واحد پول: یورو €)</b>\n\n` +
+  `لطفاً مبلغ هزینه را به عدد وارد کنید:\n(مثال: 45.50 یا 25 یا ۱۲۰.۵۰)\n` +
+  `یا یکی از مبالغ متداول زیر را انتخاب کنید:`;
+
+/** Routes free text to the wizard step the chat is on. */
+async function wizardText(env: Env, chatId: string, conv: Conversation, text: string, nowMs: number): Promise<Reply> {
+  switch (conv.step) {
+    case 'awaiting_amount': {
+      const euros = parseAmount(text);
+      if (euros === null) {
+        return { text: 'مبلغ معتبر نیست. یک عدد مثل ۴۵٫۵۰ بفرستید یا از دکمه‌ها استفاده کنید.', markup: inline(amountRows()) };
+      }
+      return setAmount(env, chatId, conv, euros, nowMs);
+    }
+    case 'awaiting_category':
+      return { text: 'لطفاً دسته‌بندی را از دکمه‌ها انتخاب کنید:', markup: await categoryMarkup(env) };
+    case 'awaiting_description':
+      return setDescription(env, chatId, conv, text.slice(0, 200), nowMs);
+    case 'awaiting_spender':
+      return { text: 'لطفاً پرداخت‌کننده را از دکمه‌ها انتخاب کنید:', markup: await spenderMarkup(env) };
+  }
+}
+
+/** Handles a tap on an inline button. Returns null when there is nothing to say back. */
+async function callbackReply(env: Env, chatId: string, partner: Partner, data: string, nowMs: number): Promise<Reply | null> {
+  if (data === 'cancel') {
+    await clearConversation(env.DB, chatId);
+    return { text: '❌ ثبت هزینه لغو شد.' };
   }
 
-  // Anything else is a quick entry, e.g. "45.50 supermarket milk" or "۴۵٫۵۰ سوپرمارکت".
+  const [kind, a, b] = data.split(':');
+  const conv = await getConversation(env.DB, chatId);
+
+  if (kind === 'flip' && a && b) {
+    const ok = await updateExpensePayer(env.DB, a, b, nowMs);
+    if (!ok) return { text: 'این هزینه پیدا نشد یا حذف شده است.' };
+    const name = (await loadPartners(env.DB)).find((p) => p.id === b)?.name ?? b;
+    return { text: `🔄 پرداخت‌کننده به <b>${esc(name)}</b> تغییر کرد.` };
+  }
+  if (kind === 'del' && a) {
+    const ok = await softDeleteExpense(env.DB, a, nowMs);
+    return { text: ok ? '🗑️ هزینه حذف شد.' : 'این هزینه پیدا نشد یا قبلاً حذف شده است.' };
+  }
+
+  if (!conv) return staleReply();
+
+  if (kind === 'amt' && a && conv.step === 'awaiting_amount') {
+    const euros = Number(a);
+    if (!Number.isFinite(euros) || euros <= 0) return staleReply();
+    return setAmount(env, chatId, conv, euros, nowMs);
+  }
+  if (kind === 'cat' && a && conv.step === 'awaiting_category') {
+    return setCategory(env, chatId, conv, a, nowMs);
+  }
+  if (data === 'skip' && conv.step === 'awaiting_description') {
+    return setDescription(env, chatId, conv, '', nowMs);
+  }
+  if (kind === 'pay' && a && conv.step === 'awaiting_spender') {
+    return saveWizardExpense(env, chatId, conv, a, nowMs);
+  }
+  return staleReply();
+}
+
+async function setAmount(env: Env, chatId: string, conv: Conversation, euros: number, nowMs: number): Promise<Reply> {
+  const amountCents = eurosToCents(euros);
+  await setConversation(env.DB, chatId, 'awaiting_category', { ...conv.draft, amountCents }, nowMs);
+  return {
+    text: `✅ <b>مبلغ: ${faMoney(amountCents)}</b>\n\nلطفاً دسته‌بندی این خرید را انتخاب کنید:`,
+    markup: await categoryMarkup(env),
+  };
+}
+
+async function setCategory(env: Env, chatId: string, conv: Conversation, categoryId: string, nowMs: number): Promise<Reply> {
+  const categories = await loadCategories(env.DB);
+  const category = categories.find((c) => c.id === categoryId);
+  if (!category) return staleReply();
+  await setConversation(env.DB, chatId, 'awaiting_description', { ...conv.draft, categoryId }, nowMs);
+  return {
+    text: `🏷️ <b>دسته‌بندی:</b> ${category.icon} ${esc(category.nameFa)}\n\n📝 توضیحات این خرید را بنویسید (اختیاری):`,
+    markup: inline([[{ text: '⏭️ بدون توضیح', data: 'skip' }], CANCEL_ROW]),
+  };
+}
+
+async function setDescription(env: Env, chatId: string, conv: Conversation, description: string, nowMs: number): Promise<Reply> {
+  await setConversation(env.DB, chatId, 'awaiting_spender', { ...conv.draft, description }, nowMs);
+  return { text: '👤 چه کسی این خرید را پرداخت کرد؟', markup: await spenderMarkup(env) };
+}
+
+async function saveWizardExpense(env: Env, chatId: string, conv: Conversation, paidBy: string, nowMs: number): Promise<Reply> {
+  const draft: WizardDraft = conv.draft;
+  if (draft.amountCents === undefined || !draft.categoryId) {
+    await clearConversation(env.DB, chatId);
+    return staleReply();
+  }
+  const { date, time } = localParts(nowMs, env.APP_TIMEZONE);
+  const id = await insertExpense(
+    env.DB,
+    {
+      amountCents: draft.amountCents,
+      categoryId: draft.categoryId,
+      description: draft.description ?? '',
+      date,
+      time,
+      paidBy,
+      createdVia: 'telegram',
+      createdByChatId: chatId,
+    },
+    nowMs,
+  );
+  await clearConversation(env.DB, chatId);
+  return savedReply(env, { id, amountCents: draft.amountCents, categoryId: draft.categoryId, description: draft.description ?? '', paidBy, date, time });
+}
+
+// ---- Quick entry ----
+
+async function quickEntry(env: Env, chatId: string, partner: Partner, text: string, nowMs: number): Promise<Reply> {
   const categories = await loadCategories(env.DB);
   const parsed = parseQuickEntry(text.replace(/٫/g, '.'), categories);
   if (!parsed) {
-    return 'مبلغ و توضیح را بفرستید، مثلاً:\n<code>۴۵٫۵۰ سوپرمارکت</code>\nیا /help را بزنید.';
+    return { text: 'مبلغ و توضیح را بفرستید، مثلاً:\n<code>۴۵٫۵۰ سوپرمارکت</code>\nیا /help را بزنید.' };
   }
-
-  const category = categories.find((c) => c.id === parsed.categoryId);
+  const { date, time } = localParts(nowMs, env.APP_TIMEZONE);
   const amountCents = eurosToCents(parsed.amount);
-  await insertExpense(
+  const id = await insertExpense(
     env.DB,
     {
       amountCents,
@@ -102,16 +274,74 @@ async function replyFor(env: Env, chatId: string, text: string, nowMs: number): 
     },
     nowMs,
   );
+  return savedReply(env, { id, amountCents, categoryId: parsed.categoryId, description: parsed.description, paidBy: partner.id, date, time });
+}
+
+interface SavedExpense {
+  id: string;
+  amountCents: number;
+  categoryId: string;
+  description: string;
+  paidBy: string;
+  date: string;
+  time: string;
+}
+
+/** Confirmation for a saved expense, with buttons to change the payer or delete it. */
+async function savedReply(env: Env, e: SavedExpense): Promise<Reply> {
+  const [categories, partners] = await Promise.all([loadCategories(env.DB), loadPartners(env.DB)]);
+  const category = categories.find((c) => c.id === e.categoryId);
+  const payer = partners.find((p) => p.id === e.paidBy);
+  const other = partners.find((p) => p.id !== e.paidBy);
 
   let msg = `✅ <b>هزینه با موفقیت در سیستم ثبت شد!</b>\n${SEP}\n`;
-  msg += `💵 <b>مبلغ:</b> ${faMoney(amountCents)}\n`;
-  msg += `🏷️ <b>دسته‌بندی:</b> ${category?.icon ?? '🛒'} ${esc(category?.nameFa ?? parsed.categoryId)}\n`;
-  if (parsed.description) msg += `📝 <b>توضیحات:</b> ${esc(parsed.description)}\n`;
-  msg += `👤 <b>پرداخت‌کننده:</b> <b>${esc(partner.name)}</b>\n`;
-  msg += `📅 <b>تاریخ:</b> ${dateLabel(date)} (ساعت ${fa(time)})\n`;
+  msg += `💵 <b>مبلغ:</b> ${faMoney(e.amountCents)}\n`;
+  msg += `🏷️ <b>دسته‌بندی:</b> ${category?.icon ?? '🛒'} ${esc(category?.nameFa ?? e.categoryId)}\n`;
+  if (e.description) msg += `📝 <b>توضیحات:</b> ${esc(e.description)}\n`;
+  msg += `👤 <b>پرداخت‌کننده:</b> <b>${esc(payer?.name ?? 'نامشخص')}</b>\n`;
+  msg += `📅 <b>تاریخ:</b> ${dateLabel(e.date)} (ساعت ${fa(e.time)})\n`;
   msg += `${SEP}\n🔄 در پایگاه داده ذخیره و در گزارش ماهانه لحاظ شد.`;
-  return msg;
+
+  const rows: Button[][] = [];
+  if (other) rows.push([{ text: `🔄 تغییر پرداخت‌کننده به ${other.name}`, data: `flip:${e.id}:${other.id}` }]);
+  rows.push([{ text: '🗑️ حذف این هزینه', data: `del:${e.id}` }]);
+  return { text: msg, markup: inline(rows) };
 }
+
+// ---- Keyboards ----
+
+const CANCEL_ROW: Button[] = [{ text: '❌ انصراف', data: 'cancel' }];
+
+function amountRows(): Button[][] {
+  return [AMOUNT_PRESETS.map((n) => ({ text: `€${n}`, data: `amt:${n}` })), CANCEL_ROW];
+}
+
+async function categoryMarkup(env: Env): Promise<unknown> {
+  const categories = await loadCategories(env.DB);
+  return inline([...pairs(categories.map((c) => ({ text: `${c.icon} ${c.nameFa}`, data: `cat:${c.id}` }))), CANCEL_ROW]);
+}
+
+async function spenderMarkup(env: Env): Promise<unknown> {
+  const partners = await loadPartners(env.DB);
+  return inline([partners.map((p) => ({ text: `👤 ${p.name}`, data: `pay:${p.id}` })), CANCEL_ROW]);
+}
+
+/** Splits buttons into rows of two. */
+function pairs(buttons: Button[]): Button[][] {
+  const rows: Button[][] = [];
+  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+  return rows;
+}
+
+function inline(rows: Button[][]): unknown {
+  return { inline_keyboard: rows.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) };
+}
+
+function staleReply(): Reply {
+  return { text: 'این مرحله دیگر معتبر نیست. دوباره از ➕ ثبت هزینه جدید شروع کنید.' };
+}
+
+// ---- Reports ----
 
 export async function buildReport(env: Env, yearMonth: string): Promise<MonthlyReport> {
   const [expenses, categories, partners, budget] = await Promise.all([
@@ -195,15 +425,17 @@ function formatHistory(recent: Expense[], categories: Category[], partners: Part
   return msg;
 }
 
-function helpText(partner: Partner): string {
+function helpText(name: string): string {
   return [
-    `سلام <b>${esc(partner.name)}</b> عزیز! خوش آمدید 🏡💳`,
+    `سلام <b>${esc(name)}</b> عزیز! خوش آمدید 🏡💳`,
     '',
     'این ربات برای ثبت مخارج مشترک خانواده به یورو (€) است.',
     '',
     '<b>ثبت سریع:</b> مبلغ و توضیح را در یک پیام بفرستید:',
     '<code>۴۵٫۵۰ سوپرمارکت شیر و نان</code>',
     '<code>۶۰ بنزین</code>',
+    '',
+    '<b>ثبت با دکمه‌ها:</b> ➕ ثبت هزینه جدید را بزنید و مراحل را دنبال کنید.',
     '',
     'از دکمه‌های زیر هم برای گزارش، آخرین هزینه‌ها و وضعیت بودجه استفاده کنید.',
   ].join('\n');

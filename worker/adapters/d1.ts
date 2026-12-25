@@ -108,6 +108,58 @@ export async function markUpdateSeen(db: D1Database, updateId: number, nowMs: nu
   return (res.meta.changes ?? 0) > 0;
 }
 
+/** Changes who paid for a live expense. Returns false if no live row matched. */
+export async function updateExpensePayer(db: D1Database, id: string, paidBy: string, nowMs: number): Promise<boolean> {
+  const res = await db
+    .prepare('UPDATE expenses SET paid_by = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL')
+    .bind(paidBy, nowMs, id)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export type WizardStep = 'awaiting_amount' | 'awaiting_category' | 'awaiting_description' | 'awaiting_spender';
+
+export interface WizardDraft {
+  amountCents?: number;
+  categoryId?: string;
+  description?: string;
+}
+
+export interface Conversation {
+  step: WizardStep;
+  draft: WizardDraft;
+}
+
+/** Current wizard state for a chat, or null when the chat is idle. */
+export async function getConversation(db: D1Database, chatId: string): Promise<Conversation | null> {
+  const row = await db
+    .prepare('SELECT step, temp_expense FROM conversation_state WHERE chat_id = ?')
+    .bind(chatId)
+    .first<{ step: WizardStep; temp_expense: string }>();
+  return row ? { step: row.step, draft: JSON.parse(row.temp_expense) as WizardDraft } : null;
+}
+
+export async function setConversation(
+  db: D1Database,
+  chatId: string,
+  step: WizardStep,
+  draft: WizardDraft,
+  nowMs: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO conversation_state (chat_id, step, temp_expense, page, last_interaction)
+       VALUES (?, ?, ?, 0, ?)`,
+    )
+    .bind(chatId, step, JSON.stringify(draft), nowMs)
+    .run();
+}
+
+/** Ends the wizard for a chat (the chat goes back to idle). */
+export async function clearConversation(db: D1Database, chatId: string): Promise<void> {
+  await db.prepare('DELETE FROM conversation_state WHERE chat_id = ?').bind(chatId).run();
+}
+
 interface ExpenseRow {
   id: string;
   amount_cents: number;
